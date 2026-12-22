@@ -12,11 +12,11 @@ import (
 // primary patterns stop matching.
 var (
 	linkPattern            = regexp.MustCompile(`<a[^>]*class="result__a"[^>]*href="([^"]*)"[^>]*>([^<]*)</a>`)
-	snippetPattern         = regexp.MustCompile(`<a[^>]*class="result__snippet"[^>]*>([^<]*(?:<[^>]*>[^<]*</[^>]*>)*[^<]*)</a>`)
-	snippetAltPattern      = regexp.MustCompile(`class="result__snippet"[^>]*>([^<]+)`)
+	snippetPattern         = regexp.MustCompile(`(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>`)
+	snippetAltPattern      = regexp.MustCompile(`(?s)class="result__snippet"[^>]*>(.*?)</a>`)
 	uddgPattern            = regexp.MustCompile(`uddg=([^&"]+)`)
 	titlePattern           = regexp.MustCompile(`result__a[^>]*>([^<]+)`)
-	snippetFallbackPattern = regexp.MustCompile(`result__snippet[^>]*>([^<]+)`)
+	snippetFallbackPattern = regexp.MustCompile(`(?s)result__snippet[^>]*>(.*?)</a>`)
 	htmlTagPattern         = regexp.MustCompile(`<[^>]*>`)
 	whitespacePattern      = regexp.MustCompile(`\s+`)
 )
@@ -99,7 +99,7 @@ func parseSimpleResults(page string, maxResults int) []Result {
 		}
 		snippet := ""
 		if snippetMatch := snippetFallbackPattern.FindStringSubmatch(block); len(snippetMatch) > 1 {
-			snippet = html.UnescapeString(strings.TrimSpace(snippetMatch[1]))
+			snippet = cleanExtraWhitespace(html.UnescapeString(cleanHTMLTags(snippetMatch[1])))
 		}
 
 		if title != "" {
@@ -160,7 +160,31 @@ func extractDomain(raw string) string {
 }
 
 func cleanHTMLTags(s string) string {
-	return strings.TrimSpace(htmlTagPattern.ReplaceAllString(s, " "))
+	return strings.TrimSpace(htmlTagPattern.ReplaceAllStringFunc(s, replaceHTMLTag))
+}
+
+// replaceHTMLTag drops inline markup without inserting spaces, so
+// "<b>regexp</b>.Compile" stays "regexp.Compile". Block-level tags become
+// spaces so neighbouring words do not run together.
+func replaceHTMLTag(tag string) string {
+	switch htmlTagName(tag) {
+	case "br", "p", "div", "li", "ul", "ol", "tr", "td", "th", "table",
+		"h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr",
+		"section", "article", "header", "footer", "nav":
+		return " "
+	default:
+		return ""
+	}
+}
+
+func htmlTagName(tag string) string {
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(tag, "<"), ">"))
+	name = strings.TrimPrefix(name, "/")
+	name = strings.TrimSpace(name)
+	if i := strings.IndexAny(name, " \t\n\r/"); i >= 0 {
+		name = name[:i]
+	}
+	return strings.ToLower(name)
 }
 
 func cleanExtraWhitespace(s string) string {
