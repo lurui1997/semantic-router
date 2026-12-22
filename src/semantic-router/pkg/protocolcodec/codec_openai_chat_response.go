@@ -387,6 +387,10 @@ func (OpenAIChatCodec) EncodeResponse(response llmprotocol.Response, envelope ll
 	wire := chatResponseWire{ID: response.ID, Object: "chat.completion", Model: response.Model}
 	if !response.CreatedAt.IsZero() {
 		wire.Created = response.CreatedAt.Unix()
+	} else {
+		// Chat Completions requires created. Messages replies carry none, so
+		// the Router stamps its own unix time, as stream chunks do.
+		wire.Created = time.Now().Unix()
 	}
 	choices, err := encodeChatChoices(response, finishReason, envelope.Format, policy, &diagnostics)
 	if err != nil {

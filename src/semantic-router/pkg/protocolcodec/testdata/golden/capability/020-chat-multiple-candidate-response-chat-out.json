@@ -19,7 +19,7 @@
         }
       }
     ],
-    "created": 0,
+    "created": "<unix>",
     "id": "chat_multi_1",
     "model": "routed-model",
     "object": "chat.completion",

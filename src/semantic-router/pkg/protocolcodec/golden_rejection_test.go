@@ -324,6 +324,10 @@ func normalizeGoldenVolatileFields(value any) any {
 				typed[key] = "<random>"
 				continue
 			}
+			if key == "created" && goldenCreatedIsRouterClock(child) {
+				typed[key] = "<unix>"
+				continue
+			}
 			typed[key] = normalizeGoldenVolatileFields(child)
 		}
 	case []any:
@@ -332,6 +336,28 @@ func normalizeGoldenVolatileFields(value any) any {
 		}
 	}
 	return value
+}
+
+// goldenCreatedIsRouterClock reports a Chat chunk created stamp the Router
+// filled because the backend reported none. Fixture backends use small
+// constants such as 100, which stay pinned in the golden transcripts.
+func goldenCreatedIsRouterClock(value any) bool {
+	var created int64
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return false
+		}
+		created = parsed
+	case float64:
+		created = int64(typed)
+	case int64:
+		created = typed
+	default:
+		return false
+	}
+	return created >= 1_000_000_000
 }
 
 type goldenTranslator func(
@@ -419,9 +445,24 @@ func assertGoldenOutput(t *testing.T, expectedPath string, actual []byte, label 
 	if err != nil {
 		t.Fatalf("missing golden output %s: %v", expectedPath, err)
 	}
-	if !jsonEquivalent(expected, actual) {
+	if !jsonEquivalent(normalizeGoldenJSON(t, expected), normalizeGoldenJSON(t, actual)) {
 		t.Fatalf("%s drifted\nexpected (%s):\n%s\nactual:\n%s", label, expectedPath, prettyJSON(t, expected), prettyJSON(t, actual))
 	}
+}
+
+func normalizeGoldenJSON(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return body
+	}
+	normalized, err := json.Marshal(normalizeGoldenVolatileFields(value))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return normalized
 }
 
 func prettyJSON(t *testing.T, body []byte) []byte {

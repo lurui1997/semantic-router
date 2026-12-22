@@ -38,6 +38,7 @@ type chatStreamEncoder struct {
 	streamState
 	itemStarted bool
 	toolCalls   map[string]*chatStreamToolCall
+	created     int64
 }
 
 // chatStreamToolCall is what a Chat client already holds of one call. Clients
@@ -1126,13 +1127,14 @@ func (encoder *chatStreamEncoder) Push(event llmprotocol.Event) ([][]byte, llmpr
 		return nil, nil, err
 	}
 	event = normalized
+	encoder.observeCreatedAt(event)
 	if directChatStreamEvent(event.Type) {
 		return encoder.encodeDirectEvent(event)
 	}
 	if event.Type == llmprotocol.EventOutputItemCompleted {
 		return encoder.encodeUnsentToolArguments(event)
 	}
-	chunk := chatChunkWire{ID: event.ResponseID, Object: "chat.completion.chunk", Model: event.Model}
+	chunk := encoder.chatChunk(event)
 	choice := chatChunkChoiceWire{Index: 0}
 	diagnostics, emitChunk, err := encoder.applyChunkEvent(event, &chunk, &choice)
 	if err != nil || !emitChunk {
@@ -1287,7 +1289,8 @@ func (encoder *chatStreamEncoder) encodeUnsentToolArguments(event llmprotocol.Ev
 	if err := encoder.applyToolCallDelta(event, &choice); err != nil {
 		return nil, nil, err
 	}
-	chunk := chatChunkWire{ID: event.ResponseID, Object: "chat.completion.chunk", Model: event.Model, Choices: []chatChunkChoiceWire{choice}}
+	chunk := encoder.chatChunk(event)
+	chunk.Choices = []chatChunkChoiceWire{choice}
 	frame, err := encodeChatStreamFrame(encoder.context, chunk)
 	return [][]byte{frame}, nil, err
 }
@@ -1326,24 +1329,42 @@ func (encoder *chatStreamEncoder) encodeCompletion(
 	if err != nil {
 		return nil, diagnostics, err
 	}
-	finishFrame, err := encodeChatStreamFrame(encoder.context, chatChunkWire{
-		ID: event.ResponseID, Object: "chat.completion.chunk", Model: event.Model,
-		Choices: []chatChunkChoiceWire{{Index: 0, Delta: chatChunkDeltaWire{}, FinishReason: &reason}},
-	})
+	finish := encoder.chatChunk(event)
+	finish.Choices = []chatChunkChoiceWire{{Index: 0, Delta: chatChunkDeltaWire{}, FinishReason: &reason}}
+	finishFrame, err := encodeChatStreamFrame(encoder.context, finish)
 	if err != nil {
 		return nil, nil, err
 	}
 	if streamUsageRequested(encoder.context) && event.Usage != nil && event.Usage.State == llmprotocol.UsageAvailable {
-		usageFrame, err := encodeChatUsageFrame(encoder.context, chatChunkWire{
-			ID: event.ResponseID, Object: "chat.completion.chunk", Model: event.Model,
-			Usage: encodeChatUsage(*event.Usage),
-		})
+		usage := encoder.chatChunk(event)
+		usage.Usage = encodeChatUsage(*event.Usage)
+		usageFrame, err := encodeChatUsageFrame(encoder.context, usage)
 		if err != nil {
 			return nil, nil, err
 		}
 		return [][]byte{finishFrame, usageFrame, []byte("data: [DONE]\n\n")}, diagnostics, nil
 	}
 	return [][]byte{finishFrame, []byte("data: [DONE]\n\n")}, diagnostics, nil
+}
+
+// observeCreatedAt records the first creation time a backend reports, as the
+// Responses encoder does. Later chunks reuse it so one stream has one created.
+func (encoder *chatStreamEncoder) observeCreatedAt(event llmprotocol.Event) {
+	if encoder.created == 0 && !event.CreatedAt.IsZero() {
+		encoder.created = event.CreatedAt.Unix()
+	}
+}
+
+// chatChunk is the envelope every Chat stream chunk carries. OpenAI requires
+// created on chat.completion.chunk; Messages backends report none, so the
+// Router stamps its own unix time once and keeps it for the rest of the stream.
+func (encoder *chatStreamEncoder) chatChunk(event llmprotocol.Event) chatChunkWire {
+	if encoder.created == 0 {
+		encoder.created = time.Now().Unix()
+	}
+	return chatChunkWire{
+		ID: event.ResponseID, Object: "chat.completion.chunk", Created: encoder.created, Model: event.Model,
+	}
 }
 
 func encodeChatStreamFrame(context llmprotocol.StreamContext, chunk chatChunkWire) ([]byte, error) {

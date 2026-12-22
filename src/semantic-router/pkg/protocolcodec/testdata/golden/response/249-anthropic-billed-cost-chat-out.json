@@ -9,7 +9,7 @@
       }
     }
   ],
-  "created": 0,
+  "created": "<unix>",
   "id": "response_1",
   "model": "routed-model",
   "object": "chat.completion",
