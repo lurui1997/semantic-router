@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -390,6 +393,102 @@ def test_fault_summary_unit():
     assert summary["unfaulted_tasks"]["correct"] == 2
     assert summary["unfaulted_tasks"]["accuracy"] == 2 / 3
     assert set(summary["unfaulted_tasks"]["case_ids"]) == {"c2", "c3", "c4"}
+
+
+def _fault_summary_order_fixture():
+    case_ids = ("synthetic-3", "synthetic-0", "synthetic-2", "synthetic-1")
+    faulted = {"synthetic-2", "synthetic-0"}
+    results = [
+        {
+            "target_id": "single",
+            "case_id": case_id,
+            "status": "failed" if case_id in faulted else "completed",
+            "correct": case_id not in faulted,
+        }
+        for case_id in case_ids
+    ]
+    calls = [
+        {
+            "id": f"call-{case_id}",
+            "target_id": "single",
+            "case_id": case_id,
+            "role": "subject",
+            "status": "failed" if case_id in faulted else "completed",
+            "call_index": 0,
+            "fault_injected": case_id in faulted,
+            "injected_fault": (
+                {"call_index": 0, "status": 503} if case_id in faulted else None
+            ),
+        }
+        for case_id in case_ids
+    ]
+    return results, calls, set(case_ids)
+
+
+def test_fault_summary_orders_set_planned_case_ids() -> None:
+    """Saved reports must list faulted and unfaulted tasks in a stable order."""
+    results, calls, planned_case_ids = _fault_summary_order_fixture()
+    summary = fault_summary(results, calls, total=4, planned_case_ids=planned_case_ids)
+    assert [task["case_id"] for task in summary["faulted_tasks"]["tasks"]] == [
+        "synthetic-0",
+        "synthetic-2",
+    ]
+    assert summary["unfaulted_tasks"]["case_ids"] == ["synthetic-1", "synthetic-3"]
+
+
+def test_fault_summary_order_is_stable_across_hash_seeds() -> None:
+    """PYTHONHASHSEED must not change fault_summary task order after a restart."""
+    script = """
+import json
+from cli.sr_bench.report import fault_summary
+
+case_ids = ("synthetic-3", "synthetic-0", "synthetic-2", "synthetic-1")
+faulted = {"synthetic-2", "synthetic-0"}
+results = [
+    {
+        "target_id": "single",
+        "case_id": case_id,
+        "status": "failed" if case_id in faulted else "completed",
+        "correct": case_id not in faulted,
+    }
+    for case_id in case_ids
+]
+calls = [
+    {
+        "id": f"call-{case_id}",
+        "target_id": "single",
+        "case_id": case_id,
+        "role": "subject",
+        "status": "failed" if case_id in faulted else "completed",
+        "call_index": 0,
+        "fault_injected": case_id in faulted,
+        "injected_fault": (
+            {"call_index": 0, "status": 503} if case_id in faulted else None
+        ),
+    }
+    for case_id in case_ids
+]
+summary = fault_summary(results, calls, total=4, planned_case_ids=set(case_ids))
+print(json.dumps({
+    "faulted": [task["case_id"] for task in summary["faulted_tasks"]["tasks"]],
+    "unfaulted": summary["unfaulted_tasks"]["case_ids"],
+}))
+"""
+    orders = []
+    for seed in ("0", "1", "42", "99"):
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        orders.append(json.loads(completed.stdout))
+    expected = {
+        "faulted": ["synthetic-0", "synthetic-2"],
+        "unfaulted": ["synthetic-1", "synthetic-3"],
+    }
+    assert orders == [expected, expected, expected, expected]
 
 
 def test_fault_summary_multi_target():
